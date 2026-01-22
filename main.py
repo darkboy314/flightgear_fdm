@@ -17,62 +17,47 @@ def fdm_callback(fdm_data, event_pipe):
         fdm_data['psi_rad'] = psi
     return fdm_data  # return the whole structure
 
-def a(F, m, rho, S, v, C_d): 
-    F_total = F - np.sign(v) * 0.5 * rho * S * v ** 2 * C_d 
-    return F_total / m
+def f_air(v, rho, S, C_d):
+    return np.sign(v) * 0.5 * rho * S * v ** 2 * C_d
+
+def G(m, g):
+    return m*g
 
 def alpha(tau, I):
     return tau / I
 
-def body_vel_to_enu(vx_right, vy_forward, heading_rad): 
+def body_to_enu(vel, heading_rad): 
     """ 
     Map body-frame horizontal velocity (x=right, y=forward) to ENU (East, North). 
     heading_rad: heading/yaw from North, clockwise, in radians. 
     """ 
-    VE = vy_forward * np.sin(heading_rad) + vx_right * np.cos(heading_rad) 
-    VN = vy_forward * np.cos(heading_rad) - vx_right * np.sin(heading_rad) 
-    return VE, VN
+    mat = np.array([[np.cos(heading_rad), np.sin(heading_rad)],
+                    [-np.sin(heading_rad), np.cos(heading_rad)]])
+    vel_enu = np.dot(mat, vel)
+    return vel_enu
 
-def update_utm(E0, N0, VE, VN, dt): 
-    """ 
-    Discrete position update in UTM using ENU velocities. 
-    """ 
-    return E0 + VE * dt, N0 + VN * dt
-
-def get_control():
-    pygame.joystick.init()
-    joysticks = [pygame.joystick.Joystick(x) for x in range(pygame.joystick.get_count())]
-    axis_joy = [[joysticks[0].get_axis(x) for x in range(6)], [joysticks[1].get_axis(x) for x in range(6)]]
+def get_axis(joys):
+    pygame.event.get() 
+    axis_joy = [[joy.get_axis(x) for x in range(6)] for joy in joys]
     return axis_joy
-
-def fdm(vel, F, t, pos, alt, phi, theta, psi, step):
-    m = 1000
-    rho = 1.293
-    S = 1.0
-    C_d = 0.2
-    I = 1.0
-
-    # UTM GCS conversion
-    transformer_to_UTM = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
-    transformer_to_GCS = pyproj.Transformer.from_crs("EPSG:3857", "EPSG:4326", always_xy=True)
-
+ 
+def fdm(vel, F, t, pos, alt, phi, theta, psi, dt):
     # linear move
     pos_UTM = transformer_to_UTM.transform(pos[0], pos[1])
-    acc = a(F, m, rho, S, vel, C_d)
-    vel += acc * step
-    alt += vel[2] * step
-    pos_UTM += vel[:2] * step
+    acc = (F - f_air(vel, rho, S, C_d)) / m 
+    vel += acc * dt
+    vel_enu = body_to_enu(vel[:2], psi)    
+    pos_UTM += vel_enu * dt
     pos_GCS = transformer_to_GCS.transform(pos_UTM[0], pos_UTM[1])
 
-    # rotation
-    acc_ang = alpha(t, I)
-    phi = acc[1] * 0.2
-    theta = acc[0] * -0.2
-    psi += acc_ang * step
+    # vertical move 
+    alt += vel[2] * dt
 
-    # check
-    if alt <= 0:
-        alt = 0
+    # rotation 
+    acc_ang = alpha(t, I)
+    phi = acc[0] * 0.005
+    theta = acc[1] * -0.005
+    psi += acc_ang * dt
 
     return vel, pos_GCS, alt, phi, theta, psi
 
@@ -87,13 +72,36 @@ if __name__ == '__main__':  # NOTE: This is REQUIRED on Windows!
     fdm_conn.connect_tx('localhost', 5502)
     fdm_conn.start()  # Start the FDM RX/TX loop
 
-    dt = 0.01
-    alt = 4
+    # init position
+    dt = 1/60
+    alt = 4.2
     pos = np.array([-122.393339, 37.62874]) # lon lat in deg
-    v = np.array([0.0, 0.0, 0.0]) # xyz speed (front left height)
+    v = np.array([0.0, 0.0, 0.0]) # xyz speed (right front height)
     phi = 0.0
     theta = 0.0
-    psi = 2.1816
+    psi = 2.04
+    
+    # physical properties
+    m = 100
+    rho = 1.293 
+    C_d = 0.6
+    S = 2.0
+    I = 10.0
+    
+    # init joysticks
+    pygame.init()
+    pygame.joystick.init()
+    num_joys = pygame.joystick.get_count()
+    joys = [pygame.joystick.Joystick(x) for x in range(num_joys)]
+    for joy in joys:
+        joy.init()
+
+    # UTM GCS conversion transformer
+    transformer_to_UTM = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+    transformer_to_GCS = pyproj.Transformer.from_crs("EPSG:3857", "EPSG:4326", always_xy=True)
+
+    # profile = cProfile.Profile()
+    # profile.enable()
 
     try:
         http_conn = HTTPConnection('localhost', 5050)
@@ -107,30 +115,27 @@ if __name__ == '__main__':  # NOTE: This is REQUIRED on Windows!
     except Exception as e:
         print(f"HTTP connection error: {e}")
 
-    while True:
-        axis = get_control()
+    try:
+        while True:
+            axis = get_axis(joys)
 
-        left_x = axis[0][0]
-        left_y = axis[0][1]
-        right_x = axis[1][0]
-        right_y = axis[1][1]
+            left_x = axis[0][0]
+            left_y = axis[0][1]
+            right_x = axis[1][0]
+            right_y = axis[1][1]
 
-        F = np.array([right_y * -1 * 1000, right_x * 1000, left_y * -1 * 1000000]) 
-        t = left_x * 10
-        v, pos, alt, phi, theta, psi = fdm(v, F, t, pos, alt, phi, theta, psi, dt)
+            F = np.array([right_x * 1000, right_y * -1 * 1000, left_y * -1 * 100]) 
+            t = left_x
+            v, pos, alt, phi, theta, psi = fdm(v, F, t, pos, alt, phi, theta, psi, dt)
 
-        pos_rad = np.deg2rad(pos)
+            pos_rad = np.deg2rad(pos)
 
-        pack = (pos_rad[0], pos_rad[1], alt, phi, theta, psi)      
+            pack = (pos_rad[0], pos_rad[1], alt, phi, theta, psi)      
 
-        # could also do `fdm_conn.event_pipe.parent_send` so you just need to pass around `fdm_conn`
-        fdm_event_pipe.parent_send(pack)  # send tuple
+            # could also do `fdm_conn.event_pipe.parent_send` so you just need to pass around `fdm_conn`
+            fdm_event_pipe.parent_send(pack)  # send tuple
+            
+            time.sleep(dt)
 
-        try:
-            lon_deg = http_conn.get_prop('/position/longitude-deg')
-            lat_deg = http_conn.get_prop('/position/latitude-deg')
-            alt_ft = http_conn.get_prop('/position/altitude-ft') 
-        except NameError:
-            pass
-
-        time.sleep(dt)
+    except KeyboardInterrupt:
+        fdm_conn.stop()
