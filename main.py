@@ -26,15 +26,11 @@ def G(m, g):
 def alpha(tau, I):
     return tau / I
 
-def body_to_enu(vel, heading_rad): 
-    """ 
-    Map body-frame horizontal velocity (x=right, y=forward) to ENU (East, North). 
-    heading_rad: heading/yaw from North, clockwise, in radians. 
-    """ 
-    mat = np.array([[np.cos(heading_rad), np.sin(heading_rad)],
-                    [-np.sin(heading_rad), np.cos(heading_rad)]])
-    vel_enu = np.dot(mat, vel)
-    return vel_enu
+def body_to_enu(psi_rad): 
+    mat = np.array([[np.cos(psi_rad), np.sin(psi_rad), 0],
+                    [-np.sin(psi_rad), np.cos(psi_rad), 0],
+                    [0, 0, 1]])
+    return mat
 
 def get_axis(joys):
     pygame.event.get() 
@@ -42,24 +38,33 @@ def get_axis(joys):
     return axis_joy
  
 def fdm(vel, F, t, pos, alt, phi, theta, psi, dt):
-    # linear move
+    # Transformations
+    mat = body_to_enu(psi)
+
+    # Move
     pos_UTM = transformer_to_UTM.transform(pos[0], pos[1])
-    acc = (F - f_air(vel, rho, S, C_d)) / m 
+    
+    vel_local = mat.T @ vel
+    drag = f_air(vel_local, rho, S, C_d)
+
+    acc_local = (F - drag) / m
+    acc = mat @ acc_local
+    
     vel += acc * dt
-    vel_enu = body_to_enu(vel[:2], psi)    
-    pos_UTM += vel_enu * dt
-    pos_GCS = transformer_to_GCS.transform(pos_UTM[0], pos_UTM[1])
-
-    # vertical move 
     alt += vel[2] * dt
+    pos_UTM += vel[:2] * dt
+    
+    print(pos_UTM)
+    
+    pos = transformer_to_GCS.transform(pos_UTM[0], pos_UTM[1])
 
-    # rotation 
+    # Rotation 
     acc_ang = alpha(t, I)
-    phi = acc[0] * 0.005
-    theta = acc[1] * -0.005
+    # phi = acc[0] * 0.005
+    # theta = acc[1] * -0.005
     psi += acc_ang * dt
 
-    return vel, pos_GCS, alt, phi, theta, psi
+    return vel, pos, alt, phi, theta, psi
 
 """
 Start FlightGear with `--native-fdm=socket,out,30,localhost,5501,udp --native-fdm=socket,in,30,localhost,5502,udp`
@@ -74,15 +79,15 @@ if __name__ == '__main__':  # NOTE: This is REQUIRED on Windows!
 
     # init position
     dt = 1/60
-    alt = 4.2
+    alt = 4.2 # altitude in m
     pos = np.array([-122.393339, 37.62874]) # lon lat in deg
-    v = np.array([0.0, 0.0, 0.0]) # xyz speed (right front height)
-    phi = 0.0
-    theta = 0.0
-    psi = 2.04
+    v = np.array([0.0, 0.0, 0.0]) # xyz speed in global
+    phi = 0.0 # roll in rad
+    theta = 0.0 # pitch in rad
+    psi = 2.04 # yaw in rad
     
     # physical properties
-    m = 100
+    m = 1
     rho = 1.293 
     C_d = 0.6
     S = 2.0
@@ -99,9 +104,6 @@ if __name__ == '__main__':  # NOTE: This is REQUIRED on Windows!
     # UTM GCS conversion transformer
     transformer_to_UTM = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
     transformer_to_GCS = pyproj.Transformer.from_crs("EPSG:3857", "EPSG:4326", always_xy=True)
-
-    # profile = cProfile.Profile()
-    # profile.enable()
 
     try:
         http_conn = HTTPConnection('localhost', 5050)
@@ -124,12 +126,12 @@ if __name__ == '__main__':  # NOTE: This is REQUIRED on Windows!
             right_x = axis[1][0]
             right_y = axis[1][1]
 
-            F = np.array([right_x * 1000, right_y * -1 * 1000, left_y * -1 * 100]) 
-            t = left_x
+            F = np.array([right_x * 100, right_y * -1 * 100, left_y * -1 * 10]) 
+            t = left_x * 10
             v, pos, alt, phi, theta, psi = fdm(v, F, t, pos, alt, phi, theta, psi, dt)
 
             pos_rad = np.deg2rad(pos)
-
+            
             pack = (pos_rad[0], pos_rad[1], alt, phi, theta, psi)      
 
             # could also do `fdm_conn.event_pipe.parent_send` so you just need to pass around `fdm_conn`
