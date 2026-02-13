@@ -78,13 +78,13 @@ def fdm(vel, F, t, pos, alt, phi, theta, psi, dt):
     acc_ang = alpha(t, I)
     psi += acc_ang * dt
 
-    phi = np.arctan2(acc[1], acc[2])
-    theta = np.arctan2(-acc[0], acc[2])
+    phi = np.arctan2(acc_local[0] / 6, 9.8)
+    theta = np.arctan2(-acc_local[1] / 6, 9.8)
 
     return vel, pos, alt, phi, theta, psi
 
 
-"""
+""" 
 Start FlightGear with `--native-fdm=socket,out,30,localhost,5501,udp --native-fdm=socket,in,30,localhost,5502,udp`
 (you probably also want `--fdm=null` and `--max-fps=30` to stop the simulation fighting with
 these external commands)
@@ -148,7 +148,7 @@ if __name__ == "__main__":  # NOTE: This is REQUIRED on Windows!
             right_x = axis[1][0]
             right_y = axis[1][1]
 
-            F = np.array([right_x * 100, right_y * -1 * 100, left_y * -1 * 10])
+            F = np.array([right_x * 10, right_y * -1 * 10, left_y * -1 * 10])
             t = left_x * 10
             v, pos, alt, phi, theta, psi = fdm(v, F, t, pos, alt, phi, theta, psi, dt)
 
